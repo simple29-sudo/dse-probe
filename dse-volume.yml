@@ -1,0 +1,33 @@
+name: dse-volume
+on:
+  schedule:
+    - cron: "30 13 * * 1-5"   # 16:30 EAT, Mon-Fri
+    - cron: "55 13 * * 1-5"   # 16:55 EAT backup; skips if the final data is already saved
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: dse-data-commit
+  cancel-in-progress: false
+jobs:
+  volume:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install playwright && playwright install --with-deps chromium
+      - run: python scrape_volume.py
+        env:
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
+      - name: Save data
+        if: always()
+        run: |
+          git config user.name "dse-bot"
+          git config user.email "dse-bot@users.noreply.github.com"
+          git add data debug 2>/dev/null || true
+          git commit -m "dse volume $(date -u +%F\ %H:%M)" || echo "nothing to commit"
+          git pull --rebase
+          git push
