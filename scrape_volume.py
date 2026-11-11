@@ -8,6 +8,8 @@ the market totals at the top of the page. Page data is 15 minutes delayed.
 Output (appended):
   data/dse_volume.csv         one row per stock per run
   data/dse_market_totals.csv  one row per run (value, volume, trades, index)
+`same_as_previous`=1 flags a run identical to the one saved before it
+(pre-open or no-trading day: stale data). Nothing is skipped because of it.
 `final`=1 marks the after-close run (market Closed and EAT time >= 16:15);
 once a final run exists for the day, later scheduled runs skip (FORCE=1 overrides).
 On failure it saves debug/volume_fail.png/.html/.txt.
@@ -151,6 +153,39 @@ def append_csv(path, header, rows):
         w.writerows(rows)
 
 
+FLAG = "same_as_previous"
+
+
+def fingerprint(rows):
+    keys = ("volume", "turnover", "deals", "close", "high", "low")
+    return {r["symbol"]: tuple(str(num(str(r.get(k, 0)))) for k in keys) for r in rows}
+
+
+def previous_run(path):
+    """Fingerprint of the last saved run in dse_volume.csv, or None."""
+    if not path.exists():
+        return None
+    with path.open(encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    if not rows:
+        return None
+    last = rows[-1]["scraped_utc"]
+    return fingerprint([r for r in rows if r["scraped_utc"] == last])
+
+
+def add_flag_column(path):
+    """Old files without the flag column get it added (blank for old rows)."""
+    if not path.exists():
+        return
+    with path.open(newline="", encoding="utf-8") as f:
+        rows = list(csv.reader(f))
+    if rows and FLAG not in rows[0]:
+        rows[0].append(FLAG)
+        rows[1:] = [r + [""] for r in rows[1:]]
+        with path.open("w", newline="", encoding="utf-8") as f:
+            csv.writer(f).writerows(rows)
+
+
 def save(totals, rows):
     OUT.mkdir(parents=True, exist_ok=True)
     now = datetime.now(timezone.utc)
@@ -164,18 +199,22 @@ def save(totals, rows):
                 if r.get("trade_date") == date and r.get("final") == "1":
                     print(f"Final data for {date} already saved - skipping.")
                     return
+    prev = previous_run(vol_path)
+    same = int(prev is not None and prev == fingerprint(rows))
+    add_flag_column(vol_path)
+    add_flag_column(OUT / "dse_market_totals.csv")
     utc = now.strftime("%Y-%m-%d %H:%M:%S")
     eat_s = eat.strftime("%Y-%m-%d %H:%M:%S")
     cols = list(COLS.values())
-    append_csv(vol_path, ["scraped_utc", "scraped_eat", "trade_date", "final"] + cols,
-               [[utc, eat_s, date, final] + [r.get(c, 0) for c in cols] for r in rows])
+    append_csv(vol_path, ["scraped_utc", "scraped_eat", "trade_date", "final"] + cols + [FLAG],
+               [[utc, eat_s, date, final] + [r.get(c, 0) for c in cols] + [same] for r in rows])
     tcols = ["value_tzs", "volume", "capitalization_tzs", "total_trades",
              "listed_securities", "market", "tsi", "tsi_change", "tsi_change_pct"]
     append_csv(OUT / "dse_market_totals.csv",
-               ["scraped_utc", "scraped_eat", "trade_date", "final"] + tcols,
-               [[utc, eat_s, date, final] + [totals[c] for c in tcols]])
+               ["scraped_utc", "scraped_eat", "trade_date", "final"] + tcols + [FLAG],
+               [[utc, eat_s, date, final] + [totals[c] for c in tcols] + [same]])
     print(f"Saved {len(rows)} stocks, market={totals['market'] or '?'}, "
-          f"total volume={totals['volume']}, final={final}")
+          f"total volume={totals['volume']}, final={final}, same_as_previous={same}")
 
 
 def main():
