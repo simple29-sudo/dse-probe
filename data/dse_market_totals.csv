@@ -1,2 +1,3 @@
-scraped_utc,scraped_eat,trade_date,final,value_tzs,volume,capitalization_tzs,total_trades,listed_securities,market,tsi,tsi_change,tsi_change_pct
-2026-11-11 07:19:36,2026-11-11 10:19:36,2026-11-11,0,11612028000.0,5593000,38139041000000,2300,28,closed,9698.99,3.57,0.04
+scraped_utc,scraped_eat,trade_date,final,value_tzs,volume,capitalization_tzs,total_trades,listed_securities,market,tsi,tsi_change,tsi_change_pct,same_as_previous
+2026-11-11 07:19:36,2026-11-11 10:19:36,2026-11-11,0,11612028000.0,5593000,38139041000000,2300,28,closed,9698.99,3.57,0.04,
+2026-11-11 07:32:16,2026-11-11 10:32:16,2026-11-11,0,11612028000.0,5593000,38139041000000,2300,28,closed,9698.99,3.57,0.04,1
