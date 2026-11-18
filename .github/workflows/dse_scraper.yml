@@ -2,7 +2,7 @@ name: DSE Scraper
 
 on:
   schedule:
-    - cron: "0 14 * * *"   # 14:00 UTC daily
+    - cron: "0 14 * * *"   # 14:00 UTC = 17:00 EAT
   workflow_dispatch:
 
 permissions:
@@ -11,7 +11,7 @@ permissions:
 jobs:
   scrape:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -33,20 +33,29 @@ jobs:
             pip install -r requirements.txt
           fi
 
-      - name: Run scraper
-        run: |
-          python scraper.py
+      - name: Scrape volume
+        run: python scrape_volume.py
+        continue-on-error: true
+
+      - name: Scrape extras
+        run: python scrape_extras.py
+        continue-on-error: true
+
+      - name: Upload debug files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug
+          path: debug/
+          if-no-files-found: ignore
 
       - name: Commit updated files
+        if: always()
         run: |
           git config --global user.name "github-actions[bot]"
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
           git add data/
-          git add dse_state.json
-
           git diff --staged --quiet || (
             git commit -m "Update DSE data"
             git push
           )
-          
