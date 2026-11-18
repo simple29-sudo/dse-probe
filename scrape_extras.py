@@ -72,7 +72,7 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 
 LIST_SOURCES = ("announcements", "disclosures", "reports")
 DEFAULT_URLS = {  # name -> (env override, page URL)
-    "announcements": ("DSE_ANN_URL", BASE + "/en/resources/announcements/overview-announcement"),
+    "announcements": ("DSE_ANN_URL", BASE + "/en/resources/announcements/overview"),
     "disclosures": ("DSE_DISC_URL", BASE + "/en/issuers/issuers-information/listed-companies-disclosures"),
     "reports": ("DSE_REPORTS_URL", BASE + "/en/resources/report-center/overview#reports-reports"),
     "indices": ("DSE_INDICES_URL", BASE + "/en/investors/products/indices"),
@@ -336,12 +336,78 @@ def url_by_click(page, idx):
 
 
 # ---------------------------------------------------------------- list datasets
-def run_list(page, name, url, state):
+def is_404(page):
+    try:
+        body = re.sub(r"\s+", " ", page.inner_text("body"))[:200].lower()
+    except Exception:  # noqa: BLE001
+        return False
+    return body.startswith("404") or "could not be found" in body or "page not found" in body
+
+
+DISCOVER_WORDS = {"announcements": r"announce", "disclosures": r"disclosure",
+                  "reports": r"report"}
+GUESS_PATHS = {"announcements": ["/en/resources/announcements",
+                                 "/en/resources/announcements/overview",
+                                 "/en/resources/announcements/overview-announcements",
+                                 "/en/resources/announcement",
+                                 "/en/announcements"]}
+
+
+def discover_urls(page, ctx, name):
+    """The configured URL gave a 404: collect candidate URLs from the site's own menu
+    links, its sitemap and a few path guesses. Everything found is printed."""
+    word = re.compile(DISCOVER_WORDS.get(name, name), re.I)
+    cands = []
+    try:
+        page.goto(HOME, wait_until="domcontentloaded", timeout=60000)
+        settle(page)
+        links = page.evaluate("""() => [...document.querySelectorAll('a[href]')].map(
+            a => [a.href, (a.innerText || a.textContent || '').trim()])""")
+        for href, text in links:
+            if word.search(href) or word.search(text):
+                cands.append(href)
+    except Exception as e:  # noqa: BLE001
+        print(f"  discover {name}: home page failed: {e}")
+    for sm in ("/sitemap.xml", "/en/sitemap.xml"):
+        try:
+            r = ctx.request.get(BASE + sm, timeout=30000)
+            if r.ok:
+                cands += [u for u in re.findall(r"<loc>([^<]+)</loc>", r.text()) if word.search(u)]
+        except Exception:  # noqa: BLE001
+            pass
+    cands += [BASE + p for p in GUESS_PATHS.get(name, [])]
+    seen, out = set(), []
+    for u in cands:
+        u = u.split("#")[0]
+        if u and u not in seen and u.startswith("http") and not re.search(r"\.(pdf|png|jpg)$", u, re.I):
+            seen.add(u)
+            out.append(u)
+    out.sort(key=lambda u: ("overview" not in u, len(u)))  # overview pages first
+    print(f"  discover {name}: {len(out)} candidate urls: {out[:12]}")
+    return out[:10]
+
+
+def run_list(page, name, url, state, ctx=None):
     backfill = name not in state["backfilled"]
     path = OUT / f"dse_{name}.csv"
     known = load_keyed(path, "key")
     page.goto(url, wait_until="domcontentloaded", timeout=60000)
     settle(page)
+    if ctx is not None and (is_404(page) or not extract_rows(page)):
+        print(f"{name}: {url} gave no rows (404={is_404(page)}), looking for the right page")
+        for cand in discover_urls(page, ctx, name):
+            if cand == url:
+                continue
+            try:
+                page.goto(cand, wait_until="domcontentloaded", timeout=60000)
+                settle(page)
+                if not is_404(page) and extract_rows(page):
+                    print(f"{name}: USE THIS URL -> {cand}  (set DSE_ANN_URL / the matching variable "
+                          f"or edit DEFAULT_URLS)")
+                    url = cand
+                    break
+            except Exception:  # noqa: BLE001
+                continue
     counts, recs, clicks, last_sig = {}, [], 0, None
     raw_total = 0
     for pageno in range(1, MAX_PAGES + 1):
@@ -461,11 +527,45 @@ LONG_DATE_RE = re.compile(r"(\d{1,2})\s+(January|February|March|April|May|June|J
                           r"September|October|November|December)\s+(\d{4})")
 
 
-def pdf_text(data):
+def ocr_pdf(data, pages=4):
+    """Image-only PDFs have no text layer: render pages with PyMuPDF and OCR them with
+    tesseract. Needs `apt-get install tesseract-ocr` and `pip install pymupdf pytesseract`;
+    returns "" (and says so) when those are missing."""
+    try:
+        import fitz  # PyMuPDF
+        import pytesseract
+        from PIL import Image
+        import io
+    except ImportError as e:
+        print(f"  OCR unavailable ({e}); install tesseract-ocr, pymupdf, pytesseract, pillow")
+        return ""
+    out = []
+    with fitz.open(stream=data, filetype="pdf") as doc:
+        for pg in list(doc)[:pages]:
+            pix = pg.get_pixmap(dpi=220)
+            img = Image.open(io.BytesIO(pix.tobytes("png")))
+            out.append(pytesseract.image_to_string(img, config="--psm 6"))
+    return "\n".join(out)
+
+
+def pdf_text(data, tag=""):
     import io
     from pypdf import PdfReader
     reader = PdfReader(io.BytesIO(data))
-    return "\n".join((pg.extract_text() or "") for pg in reader.pages[:4])
+    text = "\n".join((pg.extract_text() or "") for pg in reader.pages[:4])
+    if len(text.strip()) < 50:  # no text layer
+        try:
+            DEBUG.mkdir(parents=True, exist_ok=True)
+            (DEBUG / f"pdf_{tag or 'sample'}.pdf").write_bytes(data)
+        except Exception:  # noqa: BLE001
+            pass
+        text = ocr_pdf(data)
+        try:
+            (DEBUG / f"pdf_{tag or 'sample'}_ocr.txt").write_text(text, encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+        print(f"  pdf {tag}: no text layer, OCR gave {len(text.strip())} chars")
+    return text
 
 
 def parse_index_pdf(text):
@@ -531,7 +631,7 @@ def run_pdf_indices(ctx, state):
             continue
         text = ""
         try:
-            text = pdf_text(fetch_pdf_bytes(ctx, r["file_url"]))
+            text = pdf_text(fetch_pdf_bytes(ctx, r["file_url"]), day)
             found, unknown = parse_index_pdf(text)
             unknown_all |= unknown
             if not found:
@@ -619,18 +719,20 @@ def main():
         urls = get_urls()
         for name in LIST_SOURCES:
             try:
-                new_by_source[name] = run_list(page, name, urls[name], state)
+                new_by_source[name] = run_list(page, name, urls[name], state, ctx)
                 save_state(state)
             except Exception as e:  # noqa: BLE001
                 print(f"FAILED {name}:", e)
                 dump_debug(page, name)
                 failures.append(name)
-        try:
-            run_pdf_indices(ctx, state)
-            save_state(state)
-        except Exception as e:  # noqa: BLE001
-            print("FAILED pdf indices:", e)
-            failures.append("pdf_indices")
+        if os.getenv("DSE_PDF_INDICES") == "1":  # off by default: DSE serves the report
+            try:                                  # PDFs from a private server, not readable here
+                run_pdf_indices(ctx, state)
+                save_state(state)
+            except Exception as e:  # noqa: BLE001
+                print("pdf indices failed (ignored):", e)
+        else:
+            print("pdf indices: skipped (index history comes from the live indices page)")
         try:
             run_indices(page, urls["indices"])
         except Exception as e:  # noqa: BLE001
