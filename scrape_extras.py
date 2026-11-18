@@ -343,11 +343,13 @@ def run_list(page, name, url, state):
     page.goto(url, wait_until="domcontentloaded", timeout=60000)
     settle(page)
     counts, recs, clicks, last_sig = {}, [], 0, None
+    raw_total = 0
     for pageno in range(1, MAX_PAGES + 1):
         rows = extract_rows(page)
         if not rows or signature(rows) == last_sig:
             break
         last_sig = signature(rows)
+        raw_total += len(rows)
         dates = []
         for raw in rows:
             rec = parse_row(raw)
@@ -382,7 +384,12 @@ def run_list(page, name, url, state):
             if signature(extract_rows(page)) != before:
                 break
     if not recs:
-        raise RuntimeError(f"{name}: no rows read from {url}")
+        try:
+            body = re.sub(r"\s+", " ", page.inner_text("body"))[:500]
+        except Exception:  # noqa: BLE001
+            body = "?"
+        raise RuntimeError(f"{name}: no rows read from {url} (date-rows seen on page: "
+                           f"{raw_total}; page text starts: {body!r})")
     new = upsert_list(path, recs)
     state["backfilled"].setdefault(name, now_eat().isoformat(timespec="seconds"))
     print(f"{name}: mode={'BACKFILL' if backfill else 'daily'}, read {len(recs)}, "
@@ -444,7 +451,12 @@ def run_indices(page, url):
 
 # ---------------------------------------------------------------- indices from daily market report PDFs
 NUM = r"([\d,]+\.\d+)"
-PDF_ROW_RE = re.compile(rf"\(([A-Z]{{2,5}})\)\s*\|?\s*{NUM}\s+{NUM}\s+{NUM}")
+PDF_ROW_RE = re.compile(rf"\(([A-Z]{{2,5}})\)\s*\|?\s*{NUM}(?:\s+{NUM})?(?:\s+{NUM})?")
+PDF_NAME_PATTERNS = {  # fallback when the "(CODE)" label is missing
+    "DSEI": r"All[- ]?Share", "TSI": r"Tanzania\s+Share", "FSI": r"Foreign\s+Share",
+    "IA": r"Industrial\s*&?\s*Allied", "BI": r"Banks?,?\s*Finance",
+    "CS": r"Commercial\s+Services",
+}
 LONG_DATE_RE = re.compile(r"(\d{1,2})\s+(January|February|March|April|May|June|July|August|"
                           r"September|October|November|December)\s+(\d{4})")
 
@@ -462,11 +474,21 @@ def parse_index_pdf(text):
     flat = re.sub(r"\s+", " ", text)
     found, unknown = {}, set()
     for code, a, b, c in PDF_ROW_RE.findall(flat):
-        vals = tuple(float(x.replace(",", "")) for x in (a, b, c))
+        vals = [float(x.replace(",", "")) for x in (a, b, c) if x]
+        if len(vals) < 2:
+            continue
+        vals = tuple((vals + [0.0])[:3])
         if code in PDF_INDEX_CODES:
             found.setdefault(code, vals)
         else:
             unknown.add(code)
+    for code, pat in PDF_NAME_PATTERNS.items():
+        if code in found or code not in PDF_INDEX_CODES:
+            continue
+        m = re.search(rf"{pat}[^\d]{{0,40}}?{NUM}\s+{NUM}(?:\s+{NUM})?", flat, re.I)
+        if m:
+            vals = [float(x.replace(",", "")) for x in m.groups() if x]
+            found[code] = tuple((vals + [0.0])[:3])
     return found, unknown
 
 
@@ -507,6 +529,7 @@ def run_pdf_indices(ctx, state):
         day = m.group(0) if m else r["pub_date"]
         if day in have_dates or failed.get(day, 0) >= MAX_PDF_ATTEMPTS:
             continue
+        text = ""
         try:
             text = pdf_text(fetch_pdf_bytes(ctx, r["file_url"]))
             found, unknown = parse_index_pdf(text)
@@ -517,6 +540,9 @@ def run_pdf_indices(ctx, state):
             failed[day] = failed.get(day, 0) + 1
             bad += 1
             print(f"pdf {day}: {e}")
+            if bad <= 2:  # show what the PDF text looks like so the parser can be fixed
+                print(f"  chars extracted: {len(text)}; first 700: "
+                      f"{re.sub(chr(92) + 's+', ' ', text)[:700]!r}")
             continue
         for code, (close, prev, year_ago) in found.items():
             change = round(close - prev, 2)
