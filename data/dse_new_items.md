@@ -1,3 +1,5 @@
-# New DSE items - 2026-11-20 01:01 EAT
+# New DSE items - 2026-11-20 17:33 EAT
 
-No new announcements, disclosures or reports this run.
+## Other
+
+- [Daily Market Report 2026-11-20](https://dse.co.tz/en/resources/research/investment-insights/cmwp1qaql0000y8n09wfwh244) - Dar es Salaam Stock Exchange · Market report · 2026-11-20
