@@ -1,5 +1,5 @@
-# New DSE items - 2026-12-16 17:33 EAT
+# New DSE items - 2026-12-18 08:19 EAT
 
 ## Other
 
-- [Daily Market Report 2026-12-16](https://dse.co.tz/en/resources/research/investment-insights/cmxq89099000039qftv600du2) - Dar es Salaam Stock Exchange · Market report · 2026-12-16
+- [Daily Market Report 2026-12-17](https://dse.co.tz/en/resources/research/investment-insights/cmxrmmckr0000xsqf5ji113it) - Dar es Salaam Stock Exchange · Market report · 2026-12-17
